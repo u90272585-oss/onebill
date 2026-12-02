@@ -1,748 +1,360 @@
-const STORAGE_KEY = 'onebill_app_v2';
+'use strict';
+const KEY = 'onebill_v2';
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// деньги храним в тиынах (целые числа), чтобы не было ошибок округления
+const toCents = v => { const x = parseFloat(String(v).replace(/\s/g, '').replace(',', '.')); return isFinite(x) ? Math.round(x * 100) : NaN; };
+const fmt = c => (c / 100).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' ₸';
+const hue = s => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
+const av = n => `<span class="av" style="--h:${hue(n)}">${esc((n.trim()[0] || '?').toUpperCase())}</span>`;
+const sameName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-let state = loadState();
-let currentSplitType = 'equal';
-let editingExpenseId = null;
-
-function loadState() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { userName: '', currentGroupId: null, groups: [] };
-    const parsed = JSON.parse(raw);
-    return {
-      userName: parsed.userName || '',
-      currentGroupId: parsed.currentGroupId || null,
-      groups: Array.isArray(parsed.groups) ? parsed.groups : []
-    };
-  } catch {
-    return { userName: '', currentGroupId: null, groups: [] };
-  }
+/* ---------- STATE ---------- */
+let state = load();
+function load() {
+  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && Array.isArray(s.groups)) return s; } catch (e) {}
+  return { userName: '', groups: [], currentId: null };
 }
+function save() { localStorage.setItem(KEY, JSON.stringify(state)); }
+const cur = () => state.groups.find(g => g.id === state.currentId) || state.groups[0];
 
-function saveState() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+/* ---------- ЛОГИКА ---------- */
+function equalShares(amount, names) {
+  const n = names.length, base = Math.floor(amount / n);
+  let rem = amount - base * n;
+  const r = {};
+  names.forEach(x => { r[x] = base + (rem > 0 ? 1 : 0); if (rem > 0) rem--; });
+  return r;
 }
-
-function getCurrentGroup() {
-  return state.groups.find(g => g.id === state.currentGroupId) || state.groups[0] || null;
-}
-
-function formatKzt(num) {
-  const rounded = Math.round(num);
-  return rounded.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + ' ₸';
-}
-
-function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function pickIcon(title) {
-  const t = title.toLowerCase();
-  if (t.includes('отел') || t.includes('гостин') || t.includes('жиль') || t.includes('кварт') || t.includes('домик')) return '🏨';
-  if (t.includes('такси') || t.includes('убер') || t.includes('билет') || t.includes('дорог') || t.includes('бенз') || t.includes('машин')) return '🚕';
-  if (t.includes('еда') || t.includes('ужин') || t.includes('обед') || t.includes('кафе') || t.includes('рестор') || t.includes('кофе') || t.includes('пицц')) return '🍽️';
-  if (t.includes('продукт') || t.includes('магаз') || t.includes('супермарк')) return '🛒';
-  if (t.includes('подар') || t.includes('торт') || t.includes('цвет')) return '🎁';
-  return '💸';
-}
-
-function formatTodayShort() {
-  const months = ['янв', 'февр', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сент', 'окт', 'нояб', 'дек'];
-  const now = new Date();
-  return `${now.getDate()} ${months[now.getMonth()]}`;
-}
-
-function buildMembersList(ownerName, rawOthers) {
-  const avatars = ['a1', 'a2', 'a3', 'a4', 'a5'];
-  const names = [ownerName.trim()];
-  if (rawOthers) {
-    rawOthers
-      .split(',')
-      .map(s => s.trim())
-      .filter(Boolean)
-      .forEach(n => {
-        if (!names.some(existing => existing.toLowerCase() === n.toLowerCase())) {
-          names.push(n);
-        }
-      });
-  }
-  return names.map((name, idx) => ({
-    id: 'm_' + idx + '_' + Math.random().toString(36).slice(2, 6),
-    name,
-    isOwner: idx === 0,
-    avatarClass: avatars[idx % avatars.length]
-  }));
-}
-
-// РАСЧЁТ БАЛАНСОВ (US-04, US-05, US-08)
-function calculateBalances(group) {
-  const paidMap = {};
-  const owedMap = {};
-  group.members.forEach(m => {
-    paidMap[m.id] = 0;
-    owedMap[m.id] = 0;
+function balances(g) {
+  const b = {};
+  g.members.forEach(m => b[m] = 0);
+  g.expenses.forEach(e => {
+    b[e.payer] = (b[e.payer] || 0) + e.amount;
+    Object.entries(e.shares).forEach(([n, s]) => b[n] = (b[n] || 0) - s);
   });
-
-  group.expenses.forEach(exp => {
-    if (paidMap[exp.paidBy] !== undefined) {
-      paidMap[exp.paidBy] += Number(exp.amount) || 0;
-    }
-
-    if (exp.splitType === 'custom' && exp.customAmounts) {
-      Object.entries(exp.customAmounts).forEach(([memberId, val]) => {
-        if (owedMap[memberId] !== undefined) {
-          owedMap[memberId] += Number(val) || 0;
-        }
-      });
-      return;
-    }
-
-    const targets = (exp.participantIds && exp.participantIds.length)
-      ? exp.participantIds.filter(id => owedMap[id] !== undefined)
-      : group.members.map(m => m.id);
-
-    if (!targets.length) return;
-    const share = (Number(exp.amount) || 0) / targets.length;
-    targets.forEach(id => {
-      owedMap[id] += share;
-    });
-  });
-
-  return group.members.map(m => {
-    const paid = Math.round(paidMap[m.id] || 0);
-    const owed = Math.round(owedMap[m.id] || 0);
-    const net = paid - owed;
-    return { ...m, paid, owed, net };
-  });
+  return b;
 }
-
-// ОПТИМИЗАЦИЯ ПЕРЕВОДОВ (US-09)
-function calculateTransfers(balances) {
-  const debtors = balances
-    .filter(b => b.net < 0)
-    .map(b => ({ id: b.id, name: b.name, amount: Math.abs(b.net) }))
-    .sort((a, b) => b.amount - a.amount);
-
-  const creditors = balances
-    .filter(b => b.net > 0)
-    .map(b => ({ id: b.id, name: b.name, amount: b.net }))
-    .sort((a, b) => b.amount - a.amount);
-
-  const transfers = [];
-  let i = 0;
-  let j = 0;
-
-  while (i < debtors.length && j < creditors.length) {
-    const d = debtors[i];
-    const c = creditors[j];
-    const sum = Math.min(d.amount, c.amount);
-    if (sum > 0) {
-      transfers.push({
-        fromId: d.id,
-        fromName: d.name,
-        toId: c.id,
-        toName: c.name,
-        amount: sum,
-        key: `${d.id}->${c.id}:${sum}`
-      });
-    }
-    d.amount -= sum;
-    c.amount -= sum;
-    if (d.amount === 0) i++;
-    if (c.amount === 0) j++;
+// US-09: жадная минимизация числа переводов
+function transfers(b) {
+  const cr = [], db = [];
+  Object.entries(b).forEach(([n, v]) => { if (v > 0) cr.push({ n, v }); else if (v < 0) db.push({ n, v: -v }); });
+  cr.sort((a, b) => b.v - a.v); db.sort((a, b) => b.v - a.v);
+  const out = []; let i = 0, j = 0;
+  while (i < db.length && j < cr.length) {
+    const x = Math.min(db[i].v, cr[j].v);
+    out.push({ from: db[i].n, to: cr[j].n, amount: x });
+    db[i].v -= x; cr[j].v -= x;
+    if (!db[i].v) i++; if (!cr[j].v) j++;
   }
-
-  return transfers;
+  return out;
 }
+const tKey = t => `${t.from}|${t.to}|${t.amount}`;
 
-// ПЕРЕКЛЮЧЕНИЕ МЕЖДУ ОНБОРДИНГОМ И ПРИЛОЖЕНИЕМ
+/* ---------- ЭКРАНЫ ---------- */
+const TEMPLATES = [
+  { e: '✈️', t: 'Поездка' }, { e: '🍽', t: 'Ужин' }, { e: '🏠', t: 'Квартира' },
+  { e: '⛺', t: 'Поход' }, { e: '🎉', t: 'Вечеринка' }, { e: '🎬', t: 'Кино' }
+];
 function showOnboarding() {
-  document.getElementById('onboardingView').style.display = 'block';
-  document.getElementById('appView').style.display = 'none';
-  document.getElementById('topbarControls').style.display = 'none';
-  if (state.userName) {
-    document.getElementById('setupUserName').value = state.userName;
-  }
+  $('#app').classList.add('hidden');
+  $('#onboarding').classList.remove('hidden');
+  $('#ob-name').value = state.userName || '';
+  $('#ob-error').textContent = '';
 }
-
 function showApp() {
-  const group = getCurrentGroup();
-  if (!group) {
-    showOnboarding();
-    return;
-  }
-
-  document.getElementById('onboardingView').style.display = 'none';
-  document.getElementById('appView').style.display = 'block';
-  document.getElementById('topbarControls').style.display = 'flex';
-  renderAll();
+  $('#onboarding').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  render();
 }
-
-function renderAll() {
-  const group = getCurrentGroup();
-  if (!group) return;
-  saveState();
-
-  // Шапка
-  document.getElementById('currentUserBadge').textContent = `👤 ${state.userName || group.members[0]?.name || 'Участник'}`;
-
-  const groupSelect = document.getElementById('groupSelect');
-  groupSelect.innerHTML = state.groups
-    .map(g => `<option value="${g.id}" ${g.id === group.id ? 'selected' : ''}>${escapeHtml(g.name)}</option>`)
-    .join('');
-
-  // Баннер группы и KPI
-  const totalAmount = group.expenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
-  const perPerson = group.members.length ? Math.round(totalAmount / group.members.length) : 0;
-  const balances = calculateBalances(group);
-  const ownerBalance = balances.find(b => b.isOwner) || balances[0];
-
-  document.getElementById('groupTitle').textContent = group.name;
-  document.getElementById('groupSubtitle').textContent =
-    `${group.members.length} участн. · ${group.expenses.length} расх.`;
-
-  document.getElementById('kpiTotal').textContent = formatKzt(totalAmount);
-  document.getElementById('kpiPerPerson').textContent = formatKzt(perPerson);
-
-  const myBalEl = document.getElementById('kpiMyBalance');
-  if (!ownerBalance || ownerBalance.net === 0) {
-    myBalEl.textContent = '0 ₸';
-    myBalEl.className = 'kpi-val';
-  } else if (ownerBalance.net > 0) {
-    myBalEl.textContent = `+ ${formatKzt(ownerBalance.net)}`;
-    myBalEl.className = 'kpi-val plus';
-  } else {
-    myBalEl.textContent = `− ${formatKzt(Math.abs(ownerBalance.net))}`;
-    myBalEl.className = 'kpi-val minus';
-  }
-
-  renderBalanceTab(balances);
-  renderHistoryTab(group);
-  renderSettleTab(group, balances);
-  renderMembersTab(group);
-}
-
-function renderBalanceTab(balances) {
-  const cardsEl = document.getElementById('balanceCards');
-  cardsEl.innerHTML = balances.map(b => {
-    let amountClass = '';
-    let amountText = '0 ₸ (в расчёте)';
-    if (b.net > 0) {
-      amountClass = 'plus';
-      amountText = `+ ${formatKzt(b.net)}`;
-    } else if (b.net < 0) {
-      amountClass = 'minus';
-      amountText = `− ${formatKzt(Math.abs(b.net))}`;
-    }
-
-    return `
-      <div class="card">
-        <div class="avatar ${b.avatarClass}">${escapeHtml(b.name.charAt(0).toUpperCase())}</div>
-        <div class="card-info">
-          <div class="card-title-row">
-            <strong>${escapeHtml(b.name)}</strong>
-            ${b.isOwner ? '<span class="me-tag">Вы</span>' : ''}
-          </div>
-          <span class="muted">Оплатил(а): ${formatKzt(b.paid)} · Доля: ${formatKzt(b.owed)}</span>
-        </div>
-        <div class="amount ${amountClass}">${amountText}</div>
-      </div>
-    `;
-  }).join('');
-}
-
-function renderHistoryTab(group) {
-  const listEl = document.getElementById('historyList');
-  if (!group.expenses.length) {
-    listEl.innerHTML = `
-      <li class="row">
-        <div class="icon">🧾</div>
-        <div class="row-info">
-          <strong>Расходов пока нет</strong>
-          <span class="muted">Нажмите «+ Добавить расход» сверху, чтобы внести первую трату</span>
-        </div>
-      </li>`;
-    return;
-  }
-
-  const memberMap = Object.fromEntries(group.members.map(m => [m.id, m.name]));
-
-  listEl.innerHTML = [...group.expenses].reverse().map(exp => {
-    const payerName = memberMap[exp.paidBy] || 'Участник';
-    const count = (exp.participantIds && exp.participantIds.length) ? exp.participantIds.length : group.members.length;
-    const splitLabel = exp.splitType === 'custom' ? 'индивидуальные суммы' : `поровну на ${count}`;
-
-    return `
-      <li class="row">
-        <div class="icon">${exp.icon || '💸'}</div>
-        <div class="row-info">
-          <strong>${escapeHtml(exp.title)}</strong>
-          <span class="muted">Платил(а): ${escapeHtml(payerName)} · ${escapeHtml(exp.date || '')} · ${splitLabel}</span>
-        </div>
-        <div class="row-sum">${formatKzt(exp.amount)}</div>
-        <div class="row-actions">
-          <button class="icon-btn edit-exp-btn" data-id="${exp.id}" title="Редактировать расход">✏️</button>
-          <button class="icon-btn danger del-exp-btn" data-id="${exp.id}" title="Удалить расход">🗑️</button>
-        </div>
-      </li>
-    `;
-  }).join('');
-
-  listEl.querySelectorAll('.edit-exp-btn').forEach(btn => {
-    btn.addEventListener('click', () => openExpenseModalForEdit(btn.dataset.id));
-  });
-
-  listEl.querySelectorAll('.del-exp-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      if (!confirm('Удалить этот расход?')) return;
-      group.expenses = group.expenses.filter(e => e.id !== btn.dataset.id);
-      renderAll();
-    });
-  });
-}
-
-function renderSettleTab(group, balances) {
-  const listEl = document.getElementById('settleList');
-  const transfers = calculateTransfers(balances);
-  const settledSet = new Set(group.settledKeys || []);
-
-  if (!transfers.length) {
-    listEl.innerHTML = `
-      <li class="row done">
-        <div class="icon">✅</div>
-        <div class="row-info">
-          <strong>Все расчёты сбалансированы</strong>
-          <span class="muted">Никто никому ничего не должен</span>
-        </div>
-        <div class="row-sum">0 ₸</div>
-      </li>`;
-    return;
-  }
-
-  listEl.innerHTML = transfers.map(tr => {
-    const isDone = settledSet.has(tr.key);
-    return `
-      <li class="row ${isDone ? 'done' : ''}">
-        <div class="icon">${isDone ? '✅' : '➡️'}</div>
-        <div class="row-info">
-          <strong>${escapeHtml(tr.fromName)} → ${escapeHtml(tr.toName)}</strong>
-          <span class="muted">${isDone ? 'Статус: Погашено' : 'Нужно перевести'}</span>
-        </div>
-        <div class="row-sum">${formatKzt(tr.amount)}</div>
-        <button class="btn ${isDone ? 'btn-ghost' : 'btn-light'} small settle-btn" data-key="${escapeHtml(tr.key)}">
-          ${isDone ? 'Отменить' : 'Отметить погашенным'}
-        </button>
-      </li>
-    `;
-  }).join('');
-
-  listEl.querySelectorAll('.settle-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const key = btn.dataset.key;
-      const next = new Set(group.settledKeys || []);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      group.settledKeys = [...next];
-      renderAll();
-    });
-  });
-}
-
-function renderMembersTab(group) {
-  const listEl = document.getElementById('membersList');
-  listEl.innerHTML = group.members.map(m => `
-    <li class="row">
-      <div class="avatar ${m.avatarClass}">${escapeHtml(m.name.charAt(0).toUpperCase())}</div>
-      <div class="row-info">
-        <strong>${escapeHtml(m.name)} ${m.isOwner ? '(Вы)' : ''}</strong>
-        <span class="muted">${m.isOwner ? 'Организатор группы' : 'Участник группы'}</span>
-      </div>
-    </li>
-  `).join('');
-}
-
-// ОБРАБОТЧИКИ ОНБОРДИНГА
-document.querySelectorAll('.preset-chip').forEach(chip => {
-  chip.addEventListener('click', () => {
-    document.getElementById('setupGroupName').value = chip.dataset.preset;
-  });
+$('#ob-templates').innerHTML = TEMPLATES.map(x => `<button type="button" class="chip" data-t="${esc(x.e + ' ' + x.t)}">${x.e} ${x.t}</button>`).join('');
+$('#ob-templates').addEventListener('click', e => {
+  const b = e.target.closest('[data-t]'); if (!b) return;
+  $('#ob-title').value = b.dataset.t; $('#ob-title').focus();
 });
 
-document.getElementById('startAppBtn').addEventListener('click', () => {
-  const userName = document.getElementById('setupUserName').value.trim();
-  const groupName = document.getElementById('setupGroupName').value.trim();
-  const othersRaw = document.getElementById('setupMembersInput').value.trim();
-  const errEl = document.getElementById('setupError');
-
-  if (!userName) {
-    errEl.textContent = 'Пожалуйста, укажите ваше имя.';
-    errEl.style.display = 'block';
-    return;
-  }
-  if (!groupName) {
-    errEl.textContent = 'Укажите название поездки или мероприятия.';
-    errEl.style.display = 'block';
-    return;
-  }
-
-  errEl.style.display = 'none';
-  const members = buildMembersList(userName, othersRaw);
-  const newGroup = {
-    id: 'grp_' + Date.now(),
-    name: groupName,
-    members,
-    expenses: [],
-    settledKeys: []
-  };
-
-  state.userName = userName;
-  state.groups.push(newGroup);
-  state.currentGroupId = newGroup.id;
-  saveState();
-  showApp();
+$('#ob-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const name = $('#ob-name').value.trim(), title = $('#ob-title').value.trim();
+  const err = t => $('#ob-error').textContent = t;
+  if (!name) return err('Введите своё имя');
+  if (!title) return err('Введите название события или выберите шаблон');
+  const others = [];
+  $('#ob-members').value.split(/[,;\n]/).map(s => s.trim()).filter(Boolean).forEach(n => {
+    if (!sameName(n, name) && !others.some(o => sameName(o, n))) others.push(n);
+  });
+  if (!others.length) return err('Добавьте хотя бы одного участника через запятую');
+  state = { userName: name, groups: [], currentId: null };
+  const g = { id: uid(), name: title, members: [name, ...others], expenses: [], settled: {} };
+  state.groups.push(g); state.currentId = g.id; save(); showApp();
 });
 
-document.getElementById('loadDemoBtn').addEventListener('click', () => {
-  const typedName = document.getElementById('setupUserName').value.trim() || 'Алия';
-  const members = buildMembersList(typedName, 'Тимур, Мадина, Санжар');
-  const [m0, m1, m2, m3] = members;
-
-  const demoGroup = {
-    id: 'demo_' + Date.now(),
-    name: 'Выходные на Кольсае',
-    members,
+// нейтральное демо
+$('#ob-demo').addEventListener('click', () => {
+  const me = $('#ob-name').value.trim() || 'Я';
+  const m = [me, 'Участник А', 'Участник Б', 'Участник В'];
+  const d = 864e5, now = Date.now();
+  const mk = (desc, amount, payer, names, date) => ({ id: uid(), desc, amount, payer, mode: 'equal', shares: equalShares(amount, names), date });
+  const g = {
+    id: uid(), name: '🏕 Поездка на выходные', members: m, settled: {},
     expenses: [
-      {
-        id: 'd1',
-        title: 'Аренда гостевого дома',
-        amount: 60000,
-        paidBy: m0.id,
-        date: 'Сегодня',
-        icon: '🏨',
-        splitType: 'equal',
-        participantIds: [m0.id, m1.id, m2.id, m3.id]
-      },
-      {
-        id: 'd2',
-        title: 'Трансфер и бензин',
-        amount: 24000,
-        paidBy: m1.id,
-        date: 'Сегодня',
-        icon: '🚕',
-        splitType: 'equal',
-        participantIds: [m0.id, m1.id, m2.id, m3.id]
-      },
-      {
-        id: 'd3',
-        title: 'Ужин у озера',
-        amount: 18000,
-        paidBy: m2.id,
-        date: 'Сегодня',
-        icon: '🍽️',
-        splitType: 'equal',
-        participantIds: [m0.id, m1.id, m2.id, m3.id]
-      }
-    ],
-    settledKeys: []
+      mk('Аренда домика', 6000000, m[1], m, now - 3 * d),
+      mk('Продукты', 1850000, m[2], m, now - 2 * d),
+      mk('Такси', 1200000, me, [me, m[1]], now - 2 * d),
+      { id: uid(), desc: 'Ужин в кафе', amount: 2400000, payer: m[3], mode: 'amounts', date: now - d,
+        shares: { [me]: 800000, [m[2]]: 1000000, [m[3]]: 600000 } }
+    ]
   };
-
-  state.userName = typedName;
-  state.groups.push(demoGroup);
-  state.currentGroupId = demoGroup.id;
-  saveState();
-  showApp();
+  state = { userName: me, groups: [g], currentId: g.id }; save(); showApp();
 });
 
-document.getElementById('resetStartBtn').addEventListener('click', () => {
-  showOnboarding();
-});
+/* ---------- РЕНДЕР ---------- */
+function render() {
+  const g = cur(); if (!g) return showOnboarding();
+  state.currentId = g.id;
+  $('#user-label').textContent = state.userName;
+  $('#group-select').innerHTML = state.groups.map(x => `<option value="${x.id}" ${x.id === g.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
 
-document.getElementById('goHomeBtn').addEventListener('click', () => {
-  showOnboarding();
-});
+  const total = g.expenses.reduce((s, e) => s + e.amount, 0);
+  $('#summary').innerHTML = `
+    <div class="stat"><small>Всего потрачено</small><b>${fmt(total)}</b></div>
+    <div class="stat"><small>Расходов</small><b>${g.expenses.length}</b></div>
+    <div class="stat"><small>Участников</small><b>${g.members.length}</b></div>`;
+  $('#members').innerHTML = g.members.map(n => `<span class="chip member">${av(n)}${esc(n)}</span>`).join('');
 
-// ВКЛАДКИ
-document.querySelectorAll('.tab').forEach(tab => {
-  tab.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
-    tab.classList.add('active');
-    document.getElementById('tab-' + tab.dataset.tab).classList.add('active');
-  });
-});
-
-// СМЕНА ГРУППЫ
-document.getElementById('groupSelect').addEventListener('change', e => {
-  state.currentGroupId = e.target.value;
-  renderAll();
-});
-
-// МОДАЛКА НОВОЙ ГРУППЫ (US-01)
-document.getElementById('newGroupBtn').addEventListener('click', () => {
-  document.getElementById('newGroupNameInput').value = '';
-  document.getElementById('newGroupMembersInput').value = '';
-  document.getElementById('groupError').style.display = 'none';
-  document.getElementById('groupModal').classList.add('open');
-});
-
-document.getElementById('createGroupBtn').addEventListener('click', () => {
-  const name = document.getElementById('newGroupNameInput').value.trim();
-  const othersRaw = document.getElementById('newGroupMembersInput').value.trim();
-  const errEl = document.getElementById('groupError');
-
-  if (!name) {
-    errEl.textContent = 'Введите название новой группы.';
-    errEl.style.display = 'block';
-    return;
-  }
-
-  errEl.style.display = 'none';
-  const current = getCurrentGroup();
-  const members = othersRaw
-    ? buildMembersList(state.userName || 'Вы', othersRaw)
-    : current.members.map(m => ({ ...m }));
-
-  const newGroup = {
-    id: 'grp_' + Date.now(),
-    name,
-    members,
-    expenses: [],
-    settledKeys: []
-  };
-
-  state.groups.push(newGroup);
-  state.currentGroupId = newGroup.id;
-  closeModals();
-  renderAll();
-});
-
-// ДОБАВЛЕНИЕ УЧАСТНИКА (US-02)
-document.getElementById('addMemberBtn').addEventListener('click', () => {
-  const input = document.getElementById('newMemberInput');
-  const errEl = document.getElementById('memberError');
-  const name = input.value.trim();
-
-  if (!name) {
-    errEl.textContent = 'Имя участника не может быть пустым.';
-    errEl.style.display = 'block';
-    return;
-  }
-
-  const group = getCurrentGroup();
-  if (group.members.some(m => m.name.toLowerCase() === name.toLowerCase())) {
-    errEl.textContent = 'Участник с таким именем уже есть в группе.';
-    errEl.style.display = 'block';
-    return;
-  }
-
-  errEl.style.display = 'none';
-  const avatars = ['a1', 'a2', 'a3', 'a4', 'a5'];
-  group.members.push({
-    id: 'm_' + Date.now(),
-    name,
-    isOwner: false,
-    avatarClass: avatars[group.members.length % avatars.length]
-  });
-
-  input.value = '';
-  renderAll();
-});
-
-// МОДАЛКА РАСХОДА (ДОБАВЛЕНИЕ И РЕДАКТИРОВАНИЕ)
-function populateExpenseModal(group, expense = null) {
-  editingExpenseId = expense ? expense.id : null;
-  document.getElementById('expenseModalTitle').textContent = expense ? 'Редактировать расход' : 'Новый расход';
-  document.getElementById('expTitleInput').value = expense ? expense.title : '';
-  document.getElementById('expAmountInput').value = expense ? expense.amount : '';
-  document.getElementById('expenseError').style.display = 'none';
-
-  const payerSelect = document.getElementById('expPayerSelect');
-  payerSelect.innerHTML = group.members
-    .map(m => `<option value="${m.id}">${escapeHtml(m.name)}</option>`)
-    .join('');
-  if (expense && expense.paidBy) payerSelect.value = expense.paidBy;
-
-  const selectedIds = new Set(
-    expense && expense.participantIds ? expense.participantIds : group.members.map(m => m.id)
-  );
-
-  const checksEl = document.getElementById('expChecks');
-  checksEl.innerHTML = group.members.map(m => `
-    <label class="check">
-      <input type="checkbox" value="${m.id}" ${selectedIds.has(m.id) ? 'checked' : ''}>
-      <span>${escapeHtml(m.name)}</span>
-    </label>
-  `).join('');
-
-  const customListEl = document.getElementById('customSharesList');
-  customListEl.innerHTML = group.members.map(m => {
-    const presetVal = (expense && expense.customAmounts && expense.customAmounts[m.id] !== undefined)
-      ? expense.customAmounts[m.id]
-      : '';
-    return `
-      <div class="share-row">
-        <span>${escapeHtml(m.name)}</span>
-        <input type="number" min="0" step="any" data-member-id="${m.id}" value="${presetVal}" placeholder="0">
+  renderExpenses(g); renderBalances(g); renderTransfers(g);
+}
+function renderExpenses(g) {
+  const list = [...g.expenses].sort((a, b) => b.date - a.date);
+  $('#expenses').innerHTML = list.length ? list.map(e => {
+    const modeTxt = { equal: 'поровну', amounts: 'по суммам', parts: 'по долям' }[e.mode] || 'поровну';
+    const who = Object.keys(e.shares).length;
+    return `<article class="item">
+      ${av(e.payer)}
+      <div class="body">
+        <div class="t">${esc(e.desc)}<span class="badge">${modeTxt}</span></div>
+        <div class="s">Платил(а) ${esc(e.payer)} · ${new Date(e.date).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })} · делим на ${who}</div>
+        <div class="acts"><button class="mini" data-edit="${e.id}">✏️ Изменить</button><button class="mini del" data-del="${e.id}">🗑 Удалить</button></div>
       </div>
-    `;
+      <div class="amt">${fmt(e.amount)}</div>
+    </article>`;
+  }).join('') : `<div class="empty"><b>🧾</b>Пока нет расходов.<br>Нажмите «+ Расход», чтобы добавить первый.</div>`;
+}
+function renderBalances(g) {
+  const b = balances(g);
+  $('#balances').innerHTML = g.members.map(n => {
+    const v = b[n] || 0;
+    const [cls, txt] = v > 0 ? ['pos', `получит ${fmt(v)}`] : v < 0 ? ['neg', `должен(на) ${fmt(-v)}`] : ['zero', 'всё ровно · 0 ₸'];
+    return `<div class="item">${av(n)}<div class="body"><div class="t">${esc(n)}</div></div><div class="amt ${cls}">${txt}</div></div>`;
   }).join('');
-
-  setSplitMode(expense && expense.splitType === 'custom' ? 'custom' : 'equal');
-  updateSplitPreviews();
-
-  checksEl.querySelectorAll('input').forEach(cb => cb.addEventListener('change', updateSplitPreviews));
-  customListEl.querySelectorAll('input').forEach(inp => inp.addEventListener('input', updateSplitPreviews));
 }
-
-function setSplitMode(mode) {
-  currentSplitType = mode;
-  document.querySelectorAll('#expenseModal .split-type .chip').forEach(chip => {
-    chip.classList.toggle('active', chip.dataset.split === mode);
-  });
-  document.getElementById('equalSplitBlock').style.display = mode === 'equal' ? 'block' : 'none';
-  document.getElementById('customSplitBlock').style.display = mode === 'custom' ? 'block' : 'none';
-  updateSplitPreviews();
-}
-
-function updateSplitPreviews() {
-  const total = Number(document.getElementById('expAmountInput').value) || 0;
-
-  if (currentSplitType === 'equal') {
-    const checkedCount = document.querySelectorAll('#expChecks input:checked').length;
-    const each = checkedCount > 0 ? Math.round(total / checkedCount) : 0;
-    document.getElementById('equalPreview').textContent =
-      checkedCount > 0 ? `По ${formatKzt(each)} с человека (${checkedCount} чел.)` : 'Выберите хотя бы одного участника';
-  } else {
-    const inputs = [...document.querySelectorAll('#customSharesList input')];
-    const sum = inputs.reduce((acc, inp) => acc + (Number(inp.value) || 0), 0);
-    const diff = total - sum;
-    const preview = document.getElementById('customPreview');
-    if (total > 0 && Math.abs(diff) < 0.01) {
-      preview.textContent = `Идеально! Распределено ${formatKzt(sum)} из ${formatKzt(total)}`;
-      preview.classList.remove('bad');
-    } else {
-      preview.textContent = `Распределено ${formatKzt(sum)} из ${formatKzt(total)} (остаток: ${formatKzt(diff)})`;
-      preview.classList.add('bad');
-    }
+function renderTransfers(g) {
+  const list = transfers(balances(g));
+  const done = list.filter(t => g.settled[tKey(t)]).length;
+  if (!list.length) {
+    $('#transfers').innerHTML = `<div class="empty"><b>🎉</b>Долгов нет — никто никому ничего не должен.</div>`; return;
   }
+  const pct = Math.round(done / list.length * 100);
+  $('#transfers').innerHTML = `
+    <div class="s muted" style="margin-bottom:6px;font-weight:600">Погашено ${done} из ${list.length}</div>
+    <div class="progress"><i style="width:${pct}%"></i></div>` +
+    list.map(t => {
+      const ok = !!g.settled[tKey(t)];
+      return `<div class="item tr ${ok ? 'done' : ''}">
+        ${av(t.from)}
+        <div class="flow">${esc(t.from)} → ${esc(t.to)}<small>минимум переводов</small></div>
+        <div class="amt">${fmt(t.amount)}</div>
+        <button class="btn sm ${ok ? 'paid' : 'soft'}" data-settle="${esc(tKey(t))}">${ok ? '✓ Погашено' : 'Отметить'}</button>
+      </div>`;
+    }).join('') + (done === list.length ? `<div class="empty"><b>🎉</b>Все долги закрыты!</div>` : '');
 }
 
-document.getElementById('expAmountInput').addEventListener('input', updateSplitPreviews);
-
-document.querySelectorAll('#expenseModal .split-type .chip').forEach(chip => {
-  chip.addEventListener('click', () => setSplitMode(chip.dataset.split));
+/* ---------- СОБЫТИЯ ---------- */
+$('#group-select').addEventListener('change', e => { state.currentId = e.target.value; save(); render(); });
+$$('.tab').forEach(t => t.addEventListener('click', () => {
+  $$('.tab').forEach(x => x.classList.toggle('active', x === t));
+  ['expenses', 'balances', 'transfers'].forEach(n => $('#panel-' + n).classList.toggle('hidden', n !== t.dataset.tab));
+}));
+$('#expenses').addEventListener('click', e => {
+  const ed = e.target.closest('[data-edit]'), de = e.target.closest('[data-del]');
+  if (ed) openExpense(ed.dataset.edit);
+  if (de && confirm('Удалить этот расход? Балансы пересчитаются.')) {
+    const g = cur(); g.expenses = g.expenses.filter(x => x.id !== de.dataset.del);
+    save(); render(); toast('Расход удалён');
+  }
+});
+$('#transfers').addEventListener('click', e => {
+  const b = e.target.closest('[data-settle]'); if (!b) return;
+  const g = cur(), k = b.dataset.settle;
+  if (g.settled[k]) delete g.settled[k]; else g.settled[k] = true;
+  save(); renderTransfers(g);
 });
 
-document.getElementById('addExpenseBtn').addEventListener('click', () => {
-  populateExpenseModal(getCurrentGroup(), null);
-  document.getElementById('expenseModal').classList.add('open');
+/* ---------- МОДАЛКИ ---------- */
+const openModal = id => $('#' + id).classList.add('open');
+const closeModals = () => $$('.modal').forEach(m => m.classList.remove('open'));
+$$('[data-close]').forEach(b => b.addEventListener('click', closeModals));
+$$('.modal').forEach(m => m.addEventListener('mousedown', e => { if (e.target === m) closeModals(); }));
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModals(); });
+let toastT;
+function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('show'), 2200); }
+
+// US-01 группа
+$('#btn-add-group').addEventListener('click', () => { $('#g-name').value = ''; $('#g-error').textContent = ''; openModal('m-group'); setTimeout(() => $('#g-name').focus(), 50); });
+$('#f-group').addEventListener('submit', e => {
+  e.preventDefault();
+  const name = $('#g-name').value.trim();
+  if (!name) return $('#g-error').textContent = 'Введите название группы';
+  if (state.groups.some(g => sameName(g.name, name))) return $('#g-error').textContent = 'Группа с таким названием уже есть';
+  const g = { id: uid(), name, members: [state.userName], expenses: [], settled: {} };
+  state.groups.push(g); state.currentId = g.id; save(); closeModals(); render(); toast('Группа создана');
 });
 
-function openExpenseModalForEdit(expenseId) {
-  const group = getCurrentGroup();
-  const exp = group.expenses.find(e => e.id === expenseId);
-  if (!exp) return;
-  populateExpenseModal(group, exp);
-  document.getElementById('expenseModal').classList.add('open');
+// US-02 участник
+$('#btn-add-member').addEventListener('click', () => { $('#m-name').value = ''; $('#m-error').textContent = ''; openModal('m-member'); setTimeout(() => $('#m-name').focus(), 50); });
+$('#f-member').addEventListener('submit', e => {
+  e.preventDefault();
+  const name = $('#m-name').value.trim(), g = cur();
+  if (!name) return $('#m-error').textContent = 'Введите имя участника';
+  if (g.members.some(m => sameName(m, name))) return $('#m-error').textContent = 'Такой участник уже есть в группе';
+  g.members.push(name); save(); closeModals(); render(); toast('Участник добавлен');
+});
+
+// меню
+$('#btn-menu').addEventListener('click', () => openModal('m-menu'));
+$('#mn-delgroup').addEventListener('click', () => {
+  const g = cur(); if (!confirm(`Удалить группу «${g.name}» вместе с расходами?`)) return;
+  state.groups = state.groups.filter(x => x.id !== g.id); state.currentId = state.groups[0]?.id || null;
+  save(); closeModals(); state.groups.length ? render() : showOnboarding();
+});
+$('#mn-reset').addEventListener('click', () => {
+  if (!confirm('Удалить ВСЕ данные и начать заново?')) return;
+  localStorage.removeItem(KEY); state = load(); closeModals(); showOnboarding();
+});
+
+/* ---------- РАСХОД (US-03, 04, 07, 08) ---------- */
+let mode = 'equal', editId = null;
+
+function openExpense(id) {
+  const g = cur(); editId = id || null;
+  const e = id ? g.expenses.find(x => x.id === id) : null;
+  $('#e-title').textContent = e ? 'Редактирование расхода' : 'Новый расход';
+  $('#e-desc').value = e ? e.desc : '';
+  $('#e-amount').value = e ? e.amount / 100 : '';
+  $('#e-payer').innerHTML = g.members.map(m => `<option ${((e ? e.payer : state.userName) === m) ? 'selected' : ''}>${esc(m)}</option>`).join('');
+  $('#e-error').textContent = '';
+  mode = e ? (e.mode || 'equal') : 'equal';
+  buildRows(g, e);
+  setMode(mode, true);
+  openModal('m-expense');
+  if (!e) setTimeout(() => $('#e-desc').focus(), 50);
 }
-
-document.getElementById('saveExpenseBtn').addEventListener('click', () => {
-  const title = document.getElementById('expTitleInput').value.trim();
-  const amount = Number(document.getElementById('expAmountInput').value);
-  const paidBy = document.getElementById('expPayerSelect').value;
-  const errEl = document.getElementById('expenseError');
-
-  if (!title) {
-    errEl.textContent = 'Укажите описание расхода.';
-    errEl.style.display = 'block';
-    return;
-  }
-  if (!amount || amount <= 0) {
-    errEl.textContent = 'Сумма расхода должна быть больше нуля.';
-    errEl.style.display = 'block';
-    return;
-  }
-
-  let participantIds = [];
-  let customAmounts = null;
-
-  if (currentSplitType === 'equal') {
-    participantIds = [...document.querySelectorAll('#expChecks input:checked')].map(cb => cb.value);
-    if (!participantIds.length) {
-      errEl.textContent = 'Выберите хотя бы одного участника для разделения.';
-      errEl.style.display = 'block';
-      return;
-    }
-  } else {
-    customAmounts = {};
-    let sum = 0;
-    document.querySelectorAll('#customSharesList input').forEach(inp => {
-      const val = Number(inp.value) || 0;
-      if (val < 0) sum = -999999;
-      customAmounts[inp.dataset.memberId] = val;
-      if (val > 0) participantIds.push(inp.dataset.memberId);
-      sum += val;
-    });
-    if (Math.abs(sum - amount) > 0.5) {
-      errEl.textContent = `Сумма индивидуальных долей (${formatKzt(sum)}) должна совпадать с общей суммой (${formatKzt(amount)}).`;
-      errEl.style.display = 'block';
-      return;
-    }
-  }
-
-  errEl.style.display = 'none';
-  const group = getCurrentGroup();
-
-  if (editingExpenseId) {
-    const idx = group.expenses.findIndex(e => e.id === editingExpenseId);
-    if (idx !== -1) {
-      group.expenses[idx] = {
-        ...group.expenses[idx],
-        title,
-        amount,
-        paidBy,
-        icon: pickIcon(title),
-        splitType: currentSplitType,
-        participantIds,
-        customAmounts
-      };
-    }
-  } else {
-    group.expenses.push({
-      id: 'exp_' + Date.now(),
-      title,
-      amount,
-      paidBy,
-      date: formatTodayShort(),
-      icon: pickIcon(title),
-      splitType: currentSplitType,
-      participantIds,
-      customAmounts
+function buildRows(g, e) {
+  $('#e-parts').innerHTML = g.members.map(n => {
+    const on = e ? n in e.shares : true;
+    let val = '';
+    if (e && on) val = e.mode === 'amounts' ? e.shares[n] / 100 : e.mode === 'parts' ? (e.weights?.[n] ?? 1) : '';
+    return `<div class="part-row ${on ? 'on' : ''}" data-n="${esc(n)}">
+      <label><input type="checkbox" ${on ? 'checked' : ''}>${av(n)}<span>${esc(n)}</span></label>
+      <span class="share"></span>
+      <input class="pv" type="text" inputmode="decimal" placeholder="0" value="${val}">
+    </div>`;
+  }).join('');
+}
+function setMode(m, keep) {
+  mode = m;
+  $$('#e-mode button').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
+  $('#e-parts').className = 'parts mode-' + m;
+  if (!keep) {
+    const amount = toCents($('#e-amount').value);
+    const rows = $$('#e-parts .part-row.on');
+    const eq = amount > 0 && rows.length ? equalShares(amount, rows.map(r => r.dataset.n)) : {};
+    $$('#e-parts .part-row').forEach(r => {
+      r.querySelector('.pv').value = m === 'parts' ? '1' : m === 'amounts' ? (eq[r.dataset.n] ? eq[r.dataset.n] / 100 : '') : '';
     });
   }
+  updateHint();
+}
+function selectedRows() {
+  return $$('#e-parts .part-row').filter(r => r.querySelector('input[type=checkbox]').checked)
+    .map(r => ({ n: r.dataset.n, v: r.querySelector('.pv').value }));
+}
+// возвращает {shares, weights} либо {error}
+function collectSplit(amount) {
+  const sel = selectedRows();
+  if (!sel.length) return { error: 'Выберите хотя бы одного участника расхода' };
+  if (mode === 'equal') return { shares: equalShares(amount, sel.map(s => s.n)) };
+  if (mode === 'amounts') {
+    const shares = {}; let sum = 0;
+    for (const s of sel) {
+      const c = toCents(s.v);
+      if (!(c > 0)) return { error: `Укажите сумму для «${s.n}»` };
+      shares[s.n] = c; sum += c;
+    }
+    if (sum !== amount) return { error: `Сумма долей ${fmt(sum)} не равна сумме расхода ${fmt(amount)}` };
+    return { shares };
+  }
+  const weights = {}; let total = 0;
+  for (const s of sel) {
+    const w = parseFloat(String(s.v).replace(',', '.'));
+    if (!(w > 0)) return { error: `Укажите долю для «${s.n}»` };
+    weights[s.n] = w; total += w;
+  }
+  const shares = {}; let used = 0;
+  sel.forEach(s => { shares[s.n] = Math.floor(amount * weights[s.n] / total); used += shares[s.n]; });
+  let rem = amount - used;
+  for (const s of sel) { if (rem <= 0) break; shares[s.n]++; rem--; }
+  return { shares, weights };
+}
+function updateHint() {
+  const h = $('#e-hint'), amount = toCents($('#e-amount').value), sel = selectedRows();
+  h.className = 'hint';
+  $$('#e-parts .part-row').forEach(r => r.classList.toggle('on', r.querySelector('input[type=checkbox]').checked));
+  $$('#e-parts .share').forEach(s => s.textContent = '');
+  if (!(amount > 0)) { h.textContent = 'Введите сумму, чтобы увидеть расчёт'; return; }
+  if (!sel.length) { h.textContent = 'Никто не выбран'; return; }
+  if (mode === 'equal') {
+    const sh = equalShares(amount, sel.map(s => s.n));
+    $$('#e-parts .part-row').forEach(r => { if (sh[r.dataset.n] != null) r.querySelector('.share').textContent = fmt(sh[r.dataset.n]); });
+    h.textContent = `Каждый платит ≈ ${fmt(Math.round(amount / sel.length))}`;
+  } else if (mode === 'amounts') {
+    const sum = sel.reduce((s, x) => s + (toCents(x.v) || 0), 0), diff = amount - sum;
+    h.textContent = diff === 0 ? `✓ Сходится: ${fmt(sum)}` : `Распределено ${fmt(sum)} из ${fmt(amount)} · осталось ${fmt(diff)}`;
+    h.classList.add(diff === 0 ? 'ok' : 'bad');
+  } else {
+    const r = collectSplit(amount);
+    if (r.shares) { h.textContent = 'Доли пересчитаны в суммы автоматически'; }
+    else h.textContent = '';
+  }
+}
+$('#e-mode').addEventListener('click', e => { const b = e.target.closest('[data-mode]'); if (b) setMode(b.dataset.mode); });
+$('#e-parts').addEventListener('input', updateHint);
+$('#e-parts').addEventListener('change', updateHint);
+$('#e-amount').addEventListener('input', updateHint);
+$('#btn-add-expense').addEventListener('click', () => openExpense(null));
 
-  closeModals();
-  renderAll();
+$('#f-expense').addEventListener('submit', ev => {
+  ev.preventDefault();
+  const g = cur(), err = t => $('#e-error').textContent = t;
+  const desc = $('#e-desc').value.trim(), amount = toCents($('#e-amount').value), payer = $('#e-payer').value;
+  if (!desc) return err('Введите описание расхода');
+  if (!(amount > 0)) return err('Сумма должна быть числом больше 0');
+  if (!payer) return err('Выберите плательщика');
+  const r = collectSplit(amount);
+  if (r.error) return err(r.error);
+  const data = { desc, amount, payer, mode, shares: r.shares, weights: r.weights };
+  if (editId) {
+    const i = g.expenses.findIndex(x => x.id === editId);
+    g.expenses[i] = { ...g.expenses[i], ...data };
+    g.settled = {}; // балансы изменились — статусы переводов сбрасываем
+  } else {
+    g.expenses.push({ id: uid(), date: Date.now(), ...data });
+    g.settled = {};
+  }
+  save(); closeModals(); render(); toast(editId ? 'Расход обновлён' : 'Расход добавлен');
 });
 
-// ЗАКРЫТИЕ МОДАЛОК
-function closeModals() {
-  document.querySelectorAll('.modal').forEach(m => m.classList.remove('open'));
-}
-document.querySelectorAll('[data-close]').forEach(btn => btn.addEventListener('click', closeModals));
-document.querySelectorAll('.modal').forEach(modal => {
-  modal.addEventListener('click', e => {
-    if (e.target === modal) closeModals();
-  });
-});
-
-// ИНИЦИАЛИЗАЦИЯ ПРИ ЗАГРУЗКЕ
-if (state.groups.length > 0 && state.userName) {
-  showApp();
-} else {
-  showOnboarding();
-}
+/* ---------- СТАРТ ---------- */
+if (state.groups.length > 0 && state.userName) showApp(); else showOnboarding();
