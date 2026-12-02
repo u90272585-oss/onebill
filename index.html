@@ -2,213 +2,262 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>OneBill — совместные расходы</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OneBill — Умный учёт и разделение совместных расходов</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
 
-  <!-- ШАПКА -->
+  <!-- ВЕРХНЯЯ ПАНЕЛЬ -->
   <header class="topbar">
-    <div class="logo">One<span>Bill</span></div>
-    <div class="group-switch">
-      <label for="groupSelect">Группа:</label>
-      <select id="groupSelect">
-        <option>Поездка в Алматы</option>
-        <option>Квартира</option>
-        <option>День рождения Арины</option>
-      </select>
-      <button class="btn btn-light" id="newGroupBtn">+ Новая группа</button>
+    <div class="topbar-inner">
+      <div class="brand" id="goHomeBtn" title="На стартовый экран">
+        <div class="brand-badge">1B</div>
+        <div>
+          <div class="logo">One<span>Bill</span></div>
+          <div class="logo-sub">Честные расчёты без споров</div>
+        </div>
+      </div>
+
+      <div class="topbar-actions" id="topbarControls" style="display:none;">
+        <div class="user-pill" id="currentUserBadge"></div>
+        <select id="groupSelect" aria-label="Выбор группы"></select>
+        <button class="btn btn-light small" id="newGroupBtn">+ Группа</button>
+        <button class="btn btn-ghost small" id="resetStartBtn" title="Сменить профиль или начать заново">Сменить профиль</button>
+      </div>
     </div>
   </header>
 
-  <main class="container">
+  <!-- ЭКРАН 1: ОНБОРДИНГ «КТО ТЫ, С КЕМ И КУДА ИДЁШЬ» -->
+  <section class="hero-wrap" id="onboardingView">
+    <div class="hero-grid">
+      <div class="hero-pitch">
+        <span class="pill-tag">✨ Совместные расходы без таблиц и путаницы</span>
+        <h1>Скидывайтесь легко: <span class="accent">кто за что платил</span> и кто кому должен</h1>
+        <p class="hero-desc">
+          Создайте общую поездку, ужин или бюджет квартиры за 15 секунд. OneBill сам поделит чеки поровну или по долям и покажет минимум переводов для закрытия долгов.
+        </p>
 
-    <!-- ЗАГОЛОВОК ГРУППЫ -->
-    <section class="group-head">
-      <div>
-        <h1>Поездка в Алматы</h1>
-        <p class="muted">3 участника · 5 расходов · всего 93 000 ₸</p>
+        <div class="steps-preview">
+          <div class="step-item">
+            <span class="step-num">1</span>
+            <div>
+              <strong>Укажите себя и событие</strong>
+              <span>Например: «Выходные в горах» или «Ужин в пятницу»</span>
+            </div>
+          </div>
+          <div class="step-item">
+            <span class="step-num">2</span>
+            <div>
+              <strong>Добавьте компанию</strong>
+              <span>Друзья, коллеги или соседи по квартире</span>
+            </div>
+          </div>
+          <div class="step-item">
+            <span class="step-num">3</span>
+            <div>
+              <strong>Вносите траты — остальное сделает сайт</strong>
+              <span>Автобаланс, доли и готовый список переводов</span>
+            </div>
+          </div>
+        </div>
       </div>
-      <button class="btn btn-primary" id="addExpenseBtn">+ Добавить расход</button>
+
+      <div class="setup-card">
+        <h2>Быстрый старт</h2>
+        <p class="muted">Заполните поля ниже, чтобы открыть свою группу</p>
+
+        <div class="form-group">
+          <label for="setupUserName">Как тебя зовут? *</label>
+          <input type="text" id="setupUserName" placeholder="Например: Алия">
+        </div>
+
+        <div class="form-group">
+          <label for="setupGroupName">Куда идём или на что скидываемся? *</label>
+          <input type="text" id="setupGroupName" placeholder="Например: Поездка на Кольсай">
+          <div class="presets">
+            <button type="button" class="preset-chip" data-preset="Выходные в горах">🏔️ Выходные в горах</button>
+            <button type="button" class="preset-chip" data-preset="Ужин с друзьями">🍕 Ужин с друзьями</button>
+            <button type="button" class="preset-chip" data-preset="Совместная квартира">🏠 Квартира</button>
+            <button type="button" class="preset-chip" data-preset="Подарок на день рождения">🎁 Подарок</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="setupMembersInput">С кем идёшь? (через запятую)</label>
+          <input type="text" id="setupMembersInput" placeholder="Например: Тимур, Мадина, Санжар">
+          <span class="field-hint">Себя вписывать не нужно — ты добавишься автоматически</span>
+        </div>
+
+        <div class="error-box" id="setupError" style="display:none;"></div>
+
+        <button class="btn btn-primary btn-block" id="startAppBtn">Создать группу и начать →</button>
+
+        <div class="divider"><span>или сразу посмотреть на готовом примере</span></div>
+
+        <button class="btn btn-light btn-block" id="loadDemoBtn">
+          👀 Открыть демо-поездку с готовыми тратами
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ЭКРАН 2: ОСНОВНОЕ ПРИЛОЖЕНИЕ -->
+  <main class="container" id="appView" style="display:none;">
+
+    <!-- Заголовок группы и статистика -->
+    <section class="group-banner">
+      <div class="group-banner-top">
+        <div>
+          <span class="group-badge">Активная группа</span>
+          <h1 id="groupTitle">Название группы</h1>
+          <p class="muted" id="groupSubtitle">0 участников · 0 расходов</p>
+        </div>
+        <button class="btn btn-primary" id="addExpenseBtn">+ Добавить расход</button>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label">Общие траты группы</span>
+          <strong class="kpi-val" id="kpiTotal">0 ₸</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">В среднем на человека</span>
+          <strong class="kpi-val" id="kpiPerPerson">0 ₸</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Твой личный баланс</span>
+          <strong class="kpi-val" id="kpiMyBalance">0 ₸</strong>
+        </div>
+      </div>
     </section>
 
-    <!-- ВКЛАДКИ -->
-    <nav class="tabs">
-      <button class="tab active" data-tab="balance">Баланс</button>
-      <button class="tab" data-tab="history">История расходов</button>
-      <button class="tab" data-tab="members">Участники</button>
-      <button class="tab" data-tab="settle">Переводы</button>
+    <!-- Навигация по разделам -->
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="balance">💳 Баланс</button>
+      <button class="tab" data-tab="history">🧾 История расходов</button>
+      <button class="tab" data-tab="settle">💸 Переводы</button>
+      <button class="tab" data-tab="members">👥 Участники</button>
     </nav>
 
-    <!-- ВКЛАДКА: БАЛАНС -->
+    <!-- ВКЛАДКА 1: БАЛАНС -->
     <section class="panel active" id="tab-balance">
-      <div class="cards">
-        <div class="card">
-          <div class="avatar a1">П</div>
-          <div class="card-info">
-            <strong>Перизат</strong>
-            <span class="muted">заплатила 45 000 ₸</span>
-          </div>
-          <div class="amount plus">+ 14 000 ₸</div>
-        </div>
-        <div class="card">
-          <div class="avatar a2">У</div>
-          <div class="card-info">
-            <strong>Улдана</strong>
-            <span class="muted">заплатила 27 000 ₸</span>
-          </div>
-          <div class="amount minus">− 4 000 ₸</div>
-        </div>
-        <div class="card">
-          <div class="avatar a3">А</div>
-          <div class="card-info">
-            <strong>Арина</strong>
-            <span class="muted">заплатила 21 000 ₸</span>
-          </div>
-          <div class="amount minus">− 10 000 ₸</div>
-        </div>
-      </div>
-      <p class="hint">🟢 «+» — этому человеку должны вернуть деньги. 🔴 «−» — этот человек должен заплатить.</p>
+      <div class="cards" id="balanceCards"></div>
+      <p class="hint">
+        <span class="dot green"></span> <strong>Зелёный (+)</strong> — участнику должны вернуть деньги ·
+        <span class="dot red"></span> <strong>Красный (−)</strong> — участник должен перевести в общую кассу
+      </p>
     </section>
 
-    <!-- ВКЛАДКА: ИСТОРИЯ -->
+    <!-- ВКЛАДКА 2: ИСТОРИЯ РАСХОДОВ -->
     <section class="panel" id="tab-history">
-      <ul class="list">
-        <li class="row">
-          <div class="icon">🏨</div>
-          <div class="row-info">
-            <strong>Отель на 3 ночи</strong>
-            <span class="muted">Заплатила Перизат · 15 нояб · делится на 3</span>
-          </div>
-          <div class="row-sum">45 000 ₸</div>
-        </li>
-        <li class="row">
-          <div class="icon">🚕</div>
-          <div class="row-info">
-            <strong>Такси из аэропорта</strong>
-            <span class="muted">Заплатила Улдана · 15 нояб · делится на 3</span>
-          </div>
-          <div class="row-sum">9 000 ₸</div>
-        </li>
-        <li class="row">
-          <div class="icon">🍽️</div>
-          <div class="row-info">
-            <strong>Ужин в ресторане</strong>
-            <span class="muted">Заплатила Арина · 16 нояб · делится на 3</span>
-          </div>
-          <div class="row-sum">21 000 ₸</div>
-        </li>
-        <li class="row">
-          <div class="icon">🎡</div>
-          <div class="row-info">
-            <strong>Билеты на Кок-Тобе</strong>
-            <span class="muted">Заплатила Улдана · 16 нояб · делится на 3</span>
-          </div>
-          <div class="row-sum">6 000 ₸</div>
-        </li>
-        <li class="row">
-          <div class="icon">🛒</div>
-          <div class="row-info">
-            <strong>Продукты</strong>
-            <span class="muted">Заплатила Улдана · 17 нояб · делится на 3</span>
-          </div>
-          <div class="row-sum">12 000 ₸</div>
-        </li>
-      </ul>
+      <ul class="list" id="historyList"></ul>
     </section>
 
-    <!-- ВКЛАДКА: УЧАСТНИКИ -->
-    <section class="panel" id="tab-members">
-      <ul class="list">
-        <li class="row"><div class="avatar a1">П</div><div class="row-info"><strong>Перизат</strong></div></li>
-        <li class="row"><div class="avatar a2">У</div><div class="row-info"><strong>Улдана</strong></div></li>
-        <li class="row"><div class="avatar a3">А</div><div class="row-info"><strong>Арина</strong></div></li>
-      </ul>
-      <div class="add-member">
-        <input type="text" placeholder="Имя нового участника">
-        <button class="btn btn-primary">Добавить</button>
-      </div>
-    </section>
-
-    <!-- ВКЛАДКА: ПЕРЕВОДЫ -->
+    <!-- ВКЛАДКА 3: ПЕРЕВОДЫ -->
     <section class="panel" id="tab-settle">
-      <ul class="list">
-        <li class="row">
-          <div class="icon">➡️</div>
-          <div class="row-info">
-            <strong>Арина → Перизат</strong>
-            <span class="muted">Нужно перевести</span>
-          </div>
-          <div class="row-sum">10 000 ₸</div>
-          <button class="btn btn-light small">Отметить погашенным</button>
-        </li>
-        <li class="row done">
-          <div class="icon">✅</div>
-          <div class="row-info">
-            <strong>Улдана → Перизат</strong>
-            <span class="muted">Погашено</span>
-          </div>
-          <div class="row-sum">4 000 ₸</div>
-        </li>
-      </ul>
+      <div class="settle-header">
+        <div>
+          <h3>Оптимальный план расчётов</h3>
+          <p class="muted">Минимум переводов, чтобы закрыть все долги в группе</p>
+        </div>
+      </div>
+      <ul class="list" id="settleList"></ul>
+    </section>
+
+    <!-- ВКЛАДКА 4: УЧАСТНИКИ -->
+    <section class="panel" id="tab-members">
+      <ul class="list" id="membersList"></ul>
+      <div class="add-member-card">
+        <label for="newMemberInput">Добавить ещё участника в эту группу</label>
+        <div class="add-member">
+          <input type="text" id="newMemberInput" placeholder="Имя нового участника">
+          <button class="btn btn-primary" id="addMemberBtn">Добавить</button>
+        </div>
+        <div class="error-box" id="memberError" style="display:none;"></div>
+      </div>
     </section>
 
   </main>
 
-  <!-- МОДАЛЬНОЕ ОКНО: ДОБАВИТЬ РАСХОД -->
+  <!-- МОДАЛКА 1: ДОБАВИТЬ / РЕДАКТИРОВАТЬ РАСХОД (US-03, US-04, US-07, US-08) -->
   <div class="modal" id="expenseModal">
     <div class="modal-box">
       <div class="modal-head">
-        <h2>Новый расход</h2>
+        <h2 id="expenseModalTitle">Новый расход</h2>
         <button class="close" data-close>&times;</button>
       </div>
 
-      <label>Описание</label>
-      <input type="text" placeholder="Например: Ужин">
-
-      <label>Сумма, ₸</label>
-      <input type="number" placeholder="0">
-
-      <label>Кто заплатил</label>
-      <select>
-        <option>Перизат</option>
-        <option>Улдана</option>
-        <option>Арина</option>
-      </select>
-
-      <label>Как разделить</label>
-      <div class="split-type">
-        <button class="chip active">Поровну</button>
-        <button class="chip">По долям</button>
+      <div class="form-group">
+        <label for="expTitleInput">На что потратили? *</label>
+        <input type="text" id="expTitleInput" placeholder="Например: Ужин в кафе, Аренда авто, Продукты">
       </div>
 
-      <label>Между кем делим</label>
-      <div class="checks">
-        <label class="check"><input type="checkbox" checked> Перизат</label>
-        <label class="check"><input type="checkbox" checked> Улдана</label>
-        <label class="check"><input type="checkbox" checked> Арина</label>
+      <div class="form-row-2">
+        <div class="form-group">
+          <label for="expAmountInput">Сумма (₸) *</label>
+          <input type="number" id="expAmountInput" min="1" step="any" placeholder="15000">
+        </div>
+        <div class="form-group">
+          <label for="expPayerSelect">Кто оплатил? *</label>
+          <select id="expPayerSelect"></select>
+        </div>
       </div>
+
+      <div class="form-group">
+        <label>Как разделить сумму?</label>
+        <div class="split-type">
+          <button type="button" class="chip active" data-split="equal">Поровну между выбранными</button>
+          <button type="button" class="chip" data-split="custom">Индивидуальные суммы (по долям)</button>
+        </div>
+      </div>
+
+      <!-- Режим 1: Поровну -->
+      <div id="equalSplitBlock" class="form-group">
+        <label>Между кем делим?</label>
+        <div class="checks" id="expChecks"></div>
+        <div class="split-preview" id="equalPreview">По 0 ₸ с человека</div>
+      </div>
+
+      <!-- Режим 2: Индивидуальные доли (US-08) -->
+      <div id="customSplitBlock" class="form-group" style="display:none;">
+        <label>Укажите сумму (₸) для каждого участника</label>
+        <div class="custom-shares-list" id="customSharesList"></div>
+        <div class="split-preview" id="customPreview">Распределено: 0 ₸ из 0 ₸</div>
+      </div>
+
+      <div class="error-box" id="expenseError" style="display:none;"></div>
 
       <div class="modal-actions">
-        <button class="btn btn-light" data-close>Отмена</button>
-        <button class="btn btn-primary">Сохранить</button>
+        <button type="button" class="btn btn-light" data-close>Отмена</button>
+        <button type="button" class="btn btn-primary" id="saveExpenseBtn">Сохранить расход</button>
       </div>
     </div>
   </div>
 
-  <!-- МОДАЛЬНОЕ ОКНО: НОВАЯ ГРУППА -->
+  <!-- МОДАЛКА 2: НОВАЯ ГРУППА (US-01) -->
   <div class="modal" id="groupModal">
     <div class="modal-box">
       <div class="modal-head">
         <h2>Новая группа</h2>
         <button class="close" data-close>&times;</button>
       </div>
-      <label>Название группы</label>
-      <input type="text" placeholder="Например: Поездка в Астану">
+
+      <div class="form-group">
+        <label for="newGroupNameInput">Название поездки или события *</label>
+        <input type="text" id="newGroupNameInput" placeholder="Например: Поездка в Бурабай">
+      </div>
+
+      <div class="form-group">
+        <label for="newGroupMembersInput">Участники (через запятую)</label>
+        <input type="text" id="newGroupMembersInput" placeholder="Оставьте пустым, чтобы взять текущих участников">
+      </div>
+
+      <div class="error-box" id="groupError" style="display:none;"></div>
+
       <div class="modal-actions">
-        <button class="btn btn-light" data-close>Отмена</button>
-        <button class="btn btn-primary">Создать</button>
+        <button type="button" class="btn btn-light" data-close>Отмена</button>
+        <button type="button" class="btn btn-primary" id="createGroupBtn">Создать группу</button>
       </div>
     </div>
   </div>
